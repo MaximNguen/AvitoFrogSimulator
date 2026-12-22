@@ -1,0 +1,1038 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>жаба</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='36' r='24' fill='%237fb34c'/%3E%3Ccircle cx='22' cy='24' r='11' fill='%23fbe6a3' stroke='%232c5b37' stroke-width='4'/%3E%3Ccircle cx='42' cy='24' r='11' fill='%23fbe6a3' stroke='%232c5b37' stroke-width='4'/%3E%3Ccircle cx='22' cy='25' r='4' fill='%2325332c'/%3E%3Ccircle cx='42' cy='25' r='4' fill='%2325332c'/%3E%3Ccircle cx='13' cy='42' r='11' fill='%23ffb39b'/%3E%3Ccircle cx='51' cy='42' r='11' fill='%23ffb39b'/%3E%3C/svg%3E">
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #93cfc3; }
+  body { font-family: ui-rounded, "SF Pro Rounded", "Nunito", "Segoe UI", system-ui, sans-serif; }
+  #world { position: fixed; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; cursor: pointer; }
+  .brand {
+    position: fixed; top: max(18px, env(safe-area-inset-top)); left: max(22px, env(safe-area-inset-left));
+    display: flex; align-items: center; gap: 9px; margin: 0;
+    color: #fffdf2; font-size: 14px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase;
+    text-shadow: 0 1px 10px rgba(20, 70, 45, .35); opacity: .92; pointer-events: none; user-select: none;
+  }
+  .brand::before {
+    content: ""; width: 10px; height: 10px; border-radius: 50%; background: #ffb29b;
+    box-shadow: 0 0 0 4px rgba(255, 178, 155, .25), 0 2px 6px rgba(90, 40, 30, .25);
+  }
+  .hint {
+    position: fixed; left: 50%; bottom: max(22px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+    display: flex; align-items: center; white-space: nowrap; padding: 10px 18px; border-radius: 999px;
+    color: #f9fff3; font-size: 13px; font-weight: 650; letter-spacing: .01em;
+    background: rgba(22, 70, 48, .34); border: 1px solid rgba(255, 255, 255, .24);
+    box-shadow: 0 8px 24px rgba(10, 50, 35, .18), inset 0 1px 0 rgba(255, 255, 255, .15);
+    backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2);
+    pointer-events: none; user-select: none; transition: opacity .6s ease, transform .6s ease;
+  }
+  .hint.is-hidden { opacity: 0; transform: translate(-50%, 10px); }
+  .hint kbd {
+    font: inherit; font-weight: 800; padding: 2px 7px; margin: 0 2px; border-radius: 6px;
+    background: rgba(255, 255, 255, .18); border: 1px solid rgba(255, 255, 255, .22);
+  }
+  .hint__touch { display: none; }
+  @media (hover: none) and (pointer: coarse) {
+    .hint__fine { display: none; }
+    .hint__touch { display: inline; }
+  }
+  @media (max-width: 420px) {
+    .brand { font-size: 12px; }
+    .hint { font-size: 12px; padding: 9px 15px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="world" aria-label="Жаба прыгает по бесконечному лугу. Клик или пробел — прыжок."></canvas>
+<p class="brand" aria-hidden="true">жаба</p>
+<div class="hint" id="hint" aria-hidden="true">
+  <span class="hint__fine">клик или <kbd>пробел</kbd> — прыжок</span>
+  <span class="hint__touch">коснись — прыжок</span>
+</div>
+<script>
+const canvas = document.getElementById('world');
+const ctx = canvas.getContext('2d', { alpha: false });
+const hint = document.getElementById('hint');
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const mod = (a, n) => ((a % n) + n) % n;
+const hash = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453123; return x - Math.floor(x); };
+const easeInOutSine = t => 0.5 - 0.5 * Math.cos(Math.PI * t);
+
+let W = 0, H = 0, DPR = 1, toadScale = 1, anchorX = 0;
+
+const pointer = { x: 0, y: 0, active: false, idle: 99 };
+const toad = {
+  worldX: 0, facing: 1, jumpY: 0, hop: null,
+  squash: 0, squashV: 0,
+  puffL: .45, puffVL: 0, puffR: .45, puffVR: 0,
+  blink: 0, blinkClock: 2.2, blinking: false, blinkT: 0,
+  gazeX: .6, gazeY: .15, airBlend: 0,
+};
+const world = { time: 0, camX: 0, camReady: false, pending: null, started: false, particles: [] };
+const motes = Array.from({ length: 26 }, (_, i) => ({
+  x: hash(i * 1.17 + 2.3), y: hash(i * 2.41 + 5.7),
+  r: 1.2 + hash(i * 3.7) * 2.2, p: hash(i * 4.3) * TAU,
+  s: .3 + hash(i * 5.9) * .7, drift: 5 + hash(i * 6.1) * 12,
+}));
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  toadScale = clamp(Math.min(W, H) / 780, .68, 1.2) * 1.05;
+  anchorX = W * (W < 720 ? .42 : .36);
+  if (!world.camReady) {
+    world.camX = toad.worldX - anchorX;
+    world.camReady = true;
+  }
+}
+
+function groundYAt(wx) {
+  return H * .725
+    + Math.sin(wx * .0019 + .6) * H * .028
+    + Math.sin(wx * .0053 + 1.7) * H * .010
+    + Math.sin(wx * .00063 + 2.4) * H * .022;
+}
+
+function hideHint() {
+  if (!world.started) {
+    world.started = true;
+    hint.classList.add('is-hidden');
+  }
+}
+
+function queueHop(mode, value) {
+  if (toad.hop) {
+    world.pending = { mode, value };
+    return;
+  }
+  startHop(mode, value);
+}
+
+function startHop(mode, value) {
+  const maxHop = clamp(W * .30, 118, 286);
+  let dx = 0;
+  if (mode === 'dir') {
+    dx = value * maxHop * .84;
+    toad.facing = value >= 0 ? 1 : -1;
+  } else if (Math.abs(value) > 24) {
+    const mag = Math.abs(value);
+    const dist = clamp(mag * .92, Math.min(92, maxHop), maxHop);
+    dx = Math.sign(value) * (mag > maxHop * .96 ? maxHop : dist);
+    toad.facing = Math.sign(dx) || toad.facing;
+  }
+  const dist = Math.abs(dx);
+  const ratio = dist / maxHop;
+  const duration = dist > 0 ? .4 + .16 * ratio : .46;
+  const height = Math.min(H * .24, (96 + 58 * (dist > 0 ? ratio : .75)) * toadScale);
+  toad.hop = { startX: toad.worldX, endX: toad.worldX + dx, elapsed: 0, duration, height };
+  toad.squash = .13;
+  toad.squashV = -2.3;
+  toad.puffVL += 1.6;
+  toad.puffVR += 1.35;
+  world.pending = null;
+  hideHint();
+  spawnDust(toad.worldX, groundYAt(toad.worldX), 5, .75);
+}
+
+function spawnDust(wx, gy, n, power) {
+  for (let i = 0; i < n; i++) {
+    const dir = i % 2 === 0 ? -1 : 1;
+    const life = .45 + Math.random() * .45;
+    world.particles.push({
+      x: wx + (Math.random() - .5) * 46 * toadScale,
+      y: gy - 2 + Math.random() * 5,
+      vx: dir * (16 + Math.random() * 46) * power * toadScale,
+      vy: -(10 + Math.random() * 38) * power * toadScale,
+      life, maxLife: life,
+      size: (4 + Math.random() * 5) * toadScale,
+      grow: 12 * toadScale,
+    });
+  }
+  if (world.particles.length > 80) world.particles.splice(0, world.particles.length - 80);
+}
+
+function update(dt) {
+  const t = world.time += dt;
+  pointer.idle += dt;
+
+  const targetL = .5 + .31 * Math.sin(t * 1.9) + .08 * Math.sin(t * 3.1 + 1.1);
+  const targetR = .5 + .31 * Math.sin(t * 1.9 + .26) + .08 * Math.sin(t * 3.1 + 1.9);
+  toad.puffVL += (-58 * (toad.puffL - targetL) - 6.2 * toad.puffVL) * dt;
+  toad.puffL += toad.puffVL * dt;
+  toad.puffVR += (-58 * (toad.puffR - targetR) - 6.2 * toad.puffVR) * dt;
+  toad.puffR += toad.puffVR * dt;
+
+  if (toad.hop) {
+    const h = toad.hop;
+    h.elapsed += dt;
+    const p = clamp(h.elapsed / h.duration, 0, 1);
+    toad.worldX = lerp(h.startX, h.endX, easeInOutSine(p));
+    toad.jumpY = h.height * 4 * p * (1 - p);
+    if (p >= 1) {
+      toad.worldX = h.endX;
+      toad.jumpY = 0;
+      toad.hop = null;
+      toad.squash = .25;
+      toad.squashV = .9;
+      toad.puffVL += 2.7;
+      toad.puffVR += 2.35;
+      spawnDust(toad.worldX, groundYAt(toad.worldX), 8, 1);
+      if (world.pending) {
+        const next = world.pending;
+        world.pending = null;
+        startHop(next.mode, next.value);
+      }
+    }
+  }
+
+  toad.airBlend += ((toad.hop ? 1 : 0) - toad.airBlend) * (1 - Math.exp(-dt * 12));
+  toad.squashV += (-190 * toad.squash - 14 * toad.squashV) * dt;
+  toad.squash = clamp(toad.squash + toad.squashV * dt, -.22, .34);
+
+  toad.blinkClock -= dt;
+  if (toad.blinkClock <= 0 && !toad.blinking) {
+    toad.blinking = true;
+    toad.blinkT = 0;
+    toad.blinkClock = 2.2 + hash(t * 1.7) * 3.2;
+  }
+  if (toad.blinking) {
+    toad.blinkT += dt;
+    const bp = toad.blinkT / .16;
+    if (bp >= 1) { toad.blinking = false; toad.blink = 0; }
+    else toad.blink = Math.sin(Math.PI * bp);
+  }
+
+  const sxScreen = toad.worldX - world.camX;
+  const eyeY = groundYAt(toad.worldX) - toad.jumpY - 100 * toadScale;
+  let tgx = .62, tgy = .18;
+  if (pointer.active && pointer.idle < 3.5) {
+    const lx = (pointer.x - sxScreen) * toad.facing / (130 * toadScale);
+    const ly = (pointer.y - eyeY) / (130 * toadScale);
+    tgx = clamp(.25 + lx * .7, -.85, 1);
+    tgy = clamp(ly * .8, -.8, .9);
+  } else if (toad.hop) {
+    tgx = .85; tgy = -.35;
+  }
+  const gazeK = 1 - Math.exp(-dt * 7);
+  toad.gazeX += (tgx - toad.gazeX) * gazeK;
+  toad.gazeY += (tgy - toad.gazeY) * gazeK;
+
+  const camTarget = toad.worldX - anchorX;
+  world.camX += (camTarget - world.camX) * (1 - Math.exp(-dt * 3.9));
+
+  for (const p of world.particles) {
+    p.life -= dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 26 * dt;
+    p.vx *= 1 - 1.8 * dt;
+    p.size += p.grow * dt;
+  }
+  if (world.particles.length) world.particles = world.particles.filter(p => p.life > 0);
+}
+
+function drawSky() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#73c4ce');
+  g.addColorStop(.34, '#a5dccf');
+  g.addColorStop(.62, '#e8ebc5');
+  g.addColorStop(.8, '#f9e1b5');
+  g.addColorStop(1, '#f4d2a2');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  const sunX = W * .76, sunY = H * .19, sunR = clamp(H * .052, 34, 62);
+  const glow = ctx.createRadialGradient(sunX, sunY, sunR * .5, sunX, sunY, sunR * 6.5);
+  glow.addColorStop(0, 'rgba(255, 243, 200, .75)');
+  glow.addColorStop(.25, 'rgba(255, 236, 180, .34)');
+  glow.addColorStop(.6, 'rgba(255, 229, 170, .1)');
+  glow.addColorStop(1, 'rgba(255, 229, 170, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, sunR * 6.5, 0, TAU);
+  ctx.fill();
+
+  const disc = ctx.createRadialGradient(sunX - sunR * .3, sunY - sunR * .3, sunR * .1, sunX, sunY, sunR);
+  disc.addColorStop(0, '#fffef1');
+  disc.addColorStop(.65, '#fff2c4');
+  disc.addColorStop(1, '#ffdf9a');
+  ctx.fillStyle = disc;
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, sunR, 0, TAU);
+  ctx.fill();
+}
+
+function drawCloud(x, y, s) {
+  const puffs = [[-58, 8, 34], [-22, -10, 46], [20, -20, 40], [56, 2, 34], [88, 14, 24]];
+  ctx.beginPath();
+  for (const [dx, dy, r] of puffs) {
+    ctx.moveTo(x + (dx + r) * s, y + dy * s);
+    ctx.arc(x + dx * s, y + dy * s, r * s, 0, TAU);
+  }
+  ctx.ellipse(x + 14 * s, y + 22 * s, 98 * s, 24 * s, 0, 0, TAU);
+  const g = ctx.createLinearGradient(0, y - 60 * s, 0, y + 45 * s);
+  g.addColorStop(0, 'rgba(255, 253, 244, .92)');
+  g.addColorStop(.6, 'rgba(255, 245, 226, .84)');
+  g.addColorStop(1, 'rgba(255, 229, 198, .7)');
+  ctx.fillStyle = g;
+  ctx.fill();
+}
+
+function drawClouds(t) {
+  const tile = Math.max(1700, W + 700);
+  const bs = clamp(H / 900, .72, 1.25);
+  for (let i = 0; i < 7; i++) {
+    const cx = mod(i * 383 + hash(i * 3.1) * 220 + t * (2.2 + i * .25) - world.camX * .055, tile) - 280;
+    const cy = H * (.055 + hash(i * 7.7 + 1.3) * .24);
+    const s = (.72 + hash(i * 5.2 + 3.1) * .62) * bs;
+    if (cx < -260 || cx > W + 260) continue;
+    drawCloud(cx, cy, s);
+  }
+}
+
+function fillHillLayer(parallax, baseFrac, a1, a2, f1, f2, phase, topColor, bottomColor, bump) {
+  const off = world.camX * parallax;
+  const base = H * baseFrac;
+  ctx.beginPath();
+  ctx.moveTo(-12, H + 12);
+  for (let sx = -12; sx <= W + 12; sx += 10) {
+    const wx = sx + off;
+    let y = base + Math.sin(wx * f1 + phase) * H * a1 + Math.sin(wx * f2 + phase * 1.7 + 1.2) * H * a2;
+    if (bump) y -= Math.pow(Math.abs(Math.sin(wx * bump.f + phase)), .75) * H * bump.a;
+    ctx.lineTo(sx, y);
+  }
+  ctx.lineTo(W + 12, H + 12);
+  ctx.closePath();
+  const g = ctx.createLinearGradient(0, base - H * (a1 + a2), 0, base + H * .18);
+  g.addColorStop(0, topColor);
+  g.addColorStop(1, bottomColor);
+  ctx.fillStyle = g;
+  ctx.fill();
+}
+
+function drawHills() {
+  fillHillLayer(.08, .62, .052, .018, .0011, .0031, .4, '#a9dbc4', '#8ecab2');
+  fillHillLayer(.15, .655, .046, .016, .0016, .0042, 2.1, '#82c39f', '#6aae8e');
+  fillHillLayer(.27, .688, .035, .014, .0022, .0058, 4.4, '#5ba37f', '#478e70', { f: .0065, a: .022 });
+}
+
+function drawTree(x, baseY, h, w, seed) {
+  const trunkW = w * .14;
+  ctx.fillStyle = '#6d7f5e';
+  ctx.beginPath();
+  ctx.moveTo(x - trunkW * .65, baseY);
+  ctx.quadraticCurveTo(x - trunkW * .4, baseY - h * .3, x - trunkW * .3, baseY - h * .56);
+  ctx.lineTo(x + trunkW * .3, baseY - h * .56);
+  ctx.quadraticCurveTo(x + trunkW * .4, baseY - h * .3, x + trunkW * .65, baseY);
+  ctx.closePath();
+  ctx.fill();
+
+  const cy = baseY - h * .72;
+  const blobs = [
+    [-.32, .06, .34, .32, '#4f9470'],
+    [.30, .04, .36, .34, '#468a68'],
+    [0, -.14, .44, .40, '#5aa17b'],
+    [-.14, .18, .36, .28, '#4a906d'],
+    [.16, -.34, .30, .26, '#66ab84'],
+  ];
+  for (const [bx, by, brx, bry, col] of blobs) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.ellipse(x + bx * w, cy + by * h, brx * w, bry * h, hash(seed + bx) * .5 - .25, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = 'rgba(205, 238, 184, .18)';
+  ctx.beginPath();
+  ctx.ellipse(x - w * .16, cy - h * .24, w * .22, h * .12, -.4, 0, TAU);
+  ctx.fill();
+}
+
+function drawTreeLine() {
+  const tile = Math.max(2300, W + 900);
+  const sc = clamp(H / 850, .72, 1.25);
+  for (let i = 0; i < 6; i++) {
+    const off = i * (tile / 6) + hash(i * 4.3 + 1) * 170 + 260;
+    for (let k = -1; k <= 1; k++) {
+      const x = mod(off - world.camX * .46, tile) + k * tile - 180;
+      if (x < -260 || x > W + 260) continue;
+      const h = (130 + hash(i * 7.9 + 2.1) * 95) * sc;
+      const w = (78 + hash(i * 3.3 + 5.1) * 56) * sc;
+      drawTree(x, H * .80 + hash(i * 9.1) * H * .01, h, w, i * 3.7);
+    }
+  }
+}
+
+function drawBushes() {
+  const tile = Math.max(1500, W + 600);
+  const sc = clamp(H / 850, .72, 1.25);
+  for (let i = 0; i < 8; i++) {
+    const off = i * (tile / 8) + hash(i * 5.3 + 2.2) * 130;
+    for (let k = -1; k <= 1; k++) {
+      const x = mod(off - world.camX * .66, tile) + k * tile - 140;
+      if (x < -220 || x > W + 220) continue;
+      const w = (88 + hash(i * 3.9 + 1.1) * 92) * sc;
+      const h = (42 + hash(i * 8.3 + 4.7) * 34) * sc;
+      const y = H * .835;
+      const blobs = [
+        [-.34, -.28, .46, .72, '#3d8862'],
+        [.28, -.24, .48, .68, '#347d5b'],
+        [0, -.55, .52, .8, '#4b986d'],
+        [-.08, -.5, .3, .45, 'rgba(140, 198, 140, .22)'],
+      ];
+      for (const [bx, by, brx, bry, col] of blobs) {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(x + bx * w, y + by * h, brx * w, bry * h, 0, 0, TAU);
+        ctx.fill();
+      }
+    }
+  }
+}
+
+function drawTuft(x, y, s, seed, t) {
+  const cols = ['#3b8748', '#56a350', '#73b85b'];
+  for (let j = 0; j < 4; j++) {
+    const r = hash(seed * 2.1 + j * 3.7);
+    const bx = x + (j - 1.5) * 3.4 * s + (r - .5) * 2 * s;
+    const h = (8 + r * 10) * s;
+    const lean = ((j - 1.5) * 2.2 + Math.sin(t * 1.5 + seed * .7 + j) * 1.7) * s;
+    ctx.beginPath();
+    ctx.moveTo(bx, y);
+    ctx.quadraticCurveTo(bx + lean * .25, y - h * .65, bx + lean, y - h);
+    ctx.strokeStyle = cols[(j + Math.floor(r * 3)) % 3];
+    ctx.lineWidth = 2 * s;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+}
+
+function drawTallGrass(x, y, s, seed, t) {
+  const cols = ['#2f7a44', '#3f8c49', '#5aa552', '#7abd5b'];
+  for (let j = 0; j < 6; j++) {
+    const r = hash(seed * 3.3 + j * 1.9);
+    const bx = x + (j - 2.5) * 3.2 * s + (r - .5) * 3 * s;
+    const h = (20 + r * 19) * s;
+    const lean = ((j - 2.5) * 2.6 + Math.sin(t * 1.25 + seed * .6 + j * .7) * 2.6) * s;
+    ctx.beginPath();
+    ctx.moveTo(bx, y);
+    ctx.quadraticCurveTo(bx + lean * .2, y - h * .62, bx + lean, y - h);
+    ctx.strokeStyle = cols[(j + Math.floor(r * 4)) % 4];
+    ctx.lineWidth = (1.9 + r * .8) * s;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+}
+
+function drawFlower(x, y, s, seed, t) {
+  const h = (13 + hash(seed * 4.1 + 2) * 10) * s;
+  const sway = Math.sin(t * 1.2 + seed * .9) * 1.8 * s;
+  const tx = x + sway, ty = y - h;
+  ctx.strokeStyle = '#3f8c49';
+  ctx.lineWidth = 2 * s;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.quadraticCurveTo(x + sway * .3, y - h * .55, tx, ty);
+  ctx.stroke();
+  ctx.fillStyle = '#4e9c4f';
+  ctx.beginPath();
+  ctx.ellipse(x + 4 * s + sway * .2, y - h * .4, 4.5 * s, 2.2 * s, -.5, 0, TAU);
+  ctx.fill();
+  const palettes = [['#fff8e6', '#ffd766'], ['#ffd1dc', '#ffe38a'], ['#fff3a8', '#ffb84d'], ['#e2d4ff', '#ffe38a']];
+  const pal = palettes[Math.floor(hash(seed * 7.3 + 1.2) * palettes.length) % palettes.length];
+  const R = (3.2 + hash(seed * 5.7 + 3.3) * 1.8) * s;
+  ctx.fillStyle = pal[0];
+  for (let k = 0; k < 5; k++) {
+    const a = k / 5 * TAU + seed;
+    ctx.beginPath();
+    ctx.ellipse(tx + Math.cos(a) * R * 1.15, ty + Math.sin(a) * R * 1.15, R * .9, R * .66, a, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = pal[1];
+  ctx.beginPath();
+  ctx.arc(tx, ty, R * .62, 0, TAU);
+  ctx.fill();
+}
+
+function drawPebble(x, y, s, seed) {
+  const w = (8 + hash(seed * 2.9 + 1) * 6) * s;
+  ctx.fillStyle = 'rgba(205, 214, 190, .55)';
+  ctx.beginPath();
+  ctx.ellipse(x, y, w, w * .52, 0, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 255, 240, .3)';
+  ctx.beginPath();
+  ctx.ellipse(x - w * .2, y - w * .16, w * .45, w * .18, -.2, 0, TAU);
+  ctx.fill();
+}
+
+function drawMushroom(x, y, s, seed) {
+  const stemH = (9 + hash(seed * 1.9) * 5) * s;
+  const stemW = 7 * s;
+  ctx.fillStyle = '#f4e7c6';
+  ctx.strokeStyle = 'rgba(90, 70, 50, .25)';
+  ctx.lineWidth = 1.2 * s;
+  ctx.beginPath();
+  ctx.moveTo(x - stemW / 2, y + 2 * s);
+  ctx.lineTo(x - stemW / 2 + 1 * s, y - stemH);
+  ctx.lineTo(x + stemW / 2 - 1 * s, y - stemH);
+  ctx.lineTo(x + stemW / 2, y + 2 * s);
+  ctx.quadraticCurveTo(x, y + 4.5 * s, x - stemW / 2, y + 2 * s);
+  ctx.fill();
+  ctx.stroke();
+  const capW = (10 + hash(seed * 2.7) * 5) * s;
+  ctx.fillStyle = '#e66e5c';
+  ctx.beginPath();
+  ctx.ellipse(x, y - stemH, capW, capW * .62, 0, Math.PI, TAU);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 246, 226, .85)';
+  ctx.beginPath();
+  ctx.arc(x - capW * .38, y - stemH - capW * .2, 1.6 * s, 0, TAU);
+  ctx.arc(x + capW * .15, y - stemH - capW * .4, 1.9 * s, 0, TAU);
+  ctx.arc(x + capW * .5, y - stemH - capW * .08, 1.3 * s, 0, TAU);
+  ctx.fill();
+}
+
+function drawMeadowProps(t) {
+  const cell = 44;
+  const sc = clamp(toadScale, .82, 1.16);
+  const start = Math.floor((world.camX - 80) / cell);
+  const end = Math.ceil((world.camX + W + 80) / cell);
+  for (let i = start; i <= end; i++) {
+    const r1 = hash(i * 1.317 + .7);
+    const wx = i * cell + (r1 - .5) * cell * .94;
+    const sx = wx - world.camX;
+    if (sx < -30 || sx > W + 30) continue;
+    const gy = groundYAt(wx);
+    const r2 = hash(i * 2.713 + 4.2);
+    const r3 = hash(i * 3.923 + 8.6);
+    const depth = 2 + r3 * 14;
+    if (r2 < .032) drawMushroom(sx, gy + 4 + r3 * 4, sc * (.85 + r3 * .3), i);
+    else if (r2 < .07) drawPebble(sx, gy + 5 + r3 * 7, sc, i);
+    else if (r2 < .185) drawFlower(sx, gy + depth * .4, sc * (.85 + r3 * .35), i, t);
+    else if (r2 < .29) drawTallGrass(sx, gy + 3, sc * (.9 + r3 * .5), i, t);
+    else drawTuft(sx, gy + depth * .55, sc * (.72 + r3 * .55), i, t);
+  }
+}
+
+function drawGround(t) {
+  ctx.beginPath();
+  ctx.moveTo(-12, H + 12);
+  for (let sx = -12; sx <= W + 12; sx += 8) ctx.lineTo(sx, groundYAt(world.camX + sx));
+  ctx.lineTo(W + 12, H + 12);
+  ctx.closePath();
+  const g = ctx.createLinearGradient(0, H * .64, 0, H);
+  g.addColorStop(0, '#8bc75e');
+  g.addColorStop(.35, '#62ab50');
+  g.addColorStop(.75, '#3f8547');
+  g.addColorStop(1, '#2a6840');
+  ctx.fillStyle = g;
+  ctx.fill();
+
+  const cell = 310;
+  const start = Math.floor((world.camX - 200) / cell);
+  const end = Math.ceil((world.camX + W + 200) / cell);
+  for (let i = start; i <= end; i++) {
+    const wx = i * cell + hash(i * 2.3 + 1) * cell;
+    const sx = wx - world.camX;
+    const y = groundYAt(wx) + 28 + hash(i * 4.1 + 2) * 46;
+    ctx.fillStyle = hash(i * 6.7 + 3) < .5 ? 'rgba(195, 232, 125, .08)' : 'rgba(20, 80, 45, .08)';
+    ctx.beginPath();
+    ctx.ellipse(sx, y, 70 + hash(i * 5.3) * 50, 10 + hash(i * 7.9) * 10, 0, 0, TAU);
+    ctx.fill();
+  }
+
+  ctx.beginPath();
+  for (let sx = -12; sx <= W + 12; sx += 8) {
+    const y = groundYAt(world.camX + sx);
+    if (sx === -12) ctx.moveTo(sx, y);
+    else ctx.lineTo(sx, y);
+  }
+  ctx.strokeStyle = 'rgba(214, 241, 146, .5)';
+  ctx.lineWidth = 5;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  drawMeadowProps(t);
+}
+
+function drawMotes(t, front) {
+  for (let i = 0; i < motes.length; i++) {
+    if ((i % 3 === 0) !== front) continue;
+    const m = motes[i];
+    const x = mod(m.x * (W + 120) + Math.sin(t * m.s * .6 + m.p) * 46 - world.camX * .14, W + 120) - 60;
+    const y = mod(m.y * H * .8 - t * m.drift + Math.cos(t * m.s * .45 + m.p * 1.3) * 34, H * .86) + 10;
+    const tw = .5 + .5 * Math.sin(t * (1.2 + m.s) + m.p * 2);
+    const a = (.2 + .34 * tw) * (front ? 1 : .6);
+    ctx.fillStyle = `rgba(255, 248, 205, ${a})`;
+    ctx.beginPath();
+    ctx.arc(x, y, m.r * (.8 + .4 * tw), 0, TAU);
+    ctx.fill();
+    if (m.r > 2.4) {
+      ctx.fillStyle = `rgba(255, 248, 205, ${a * .18})`;
+      ctx.beginPath();
+      ctx.arc(x, y, m.r * 3, 0, TAU);
+      ctx.fill();
+    }
+  }
+}
+
+function drawDust() {
+  for (const p of world.particles) {
+    const a = clamp(p.life / p.maxLife, 0, 1);
+    ctx.fillStyle = `rgba(240, 243, 203, ${a * .5})`;
+    ctx.beginPath();
+    ctx.arc(p.x - world.camX, p.y, p.size * (1.2 - a * .35), 0, TAU);
+    ctx.fill();
+  }
+}
+
+function drawShadow() {
+  const gy = groundYAt(toad.worldX);
+  const sx = toad.worldX - world.camX;
+  const air = clamp(toad.jumpY / Math.max(1, H * .2), 0, 1);
+  ctx.fillStyle = `rgba(22, 66, 41, ${.24 * (1 - air * .45)})`;
+  ctx.beginPath();
+  ctx.ellipse(sx, gy + 4 * toadScale, 72 * toadScale * (1 - air * .42), 12 * toadScale * (1 - air * .35), 0, 0, TAU);
+  ctx.fill();
+}
+
+function bodyPath() {
+  ctx.beginPath();
+  ctx.moveTo(0, -138);
+  ctx.bezierCurveTo(30, -140, 56, -128, 70, -106);
+  ctx.bezierCurveTo(84, -84, 86, -62, 82, -44);
+  ctx.bezierCurveTo(78, -18, 56, -4, 28, -1);
+  ctx.bezierCurveTo(12, .5, -12, .5, -28, -1);
+  ctx.bezierCurveTo(-56, -4, -78, -18, -82, -44);
+  ctx.bezierCurveTo(-86, -62, -84, -84, -70, -106);
+  ctx.bezierCurveTo(-56, -128, -30, -140, 0, -138);
+  ctx.closePath();
+}
+
+function drawHaunch(side, air) {
+  ctx.save();
+  ctx.translate(side * 64, -38 - air * 2);
+  ctx.rotate(side * (.42 - air * .3));
+  const hg = ctx.createLinearGradient(0, -34, 0, 36);
+  hg.addColorStop(0, '#74ab4b');
+  hg.addColorStop(1, '#3b7a44');
+  ctx.fillStyle = hg;
+  ctx.strokeStyle = '#2c5b37';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 28, 36, 0, 0, TAU);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(44, 94, 48, .28)';
+  ctx.beginPath();
+  ctx.ellipse(side * -4, -8, 7, 5, .3, 0, TAU);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(side * 5, 9, 5, 7, -.2, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFoot(side, air) {
+  ctx.save();
+  ctx.translate(side * (45 + air * 6), -3 - air * 3);
+  ctx.scale(side, 1);
+  ctx.fillStyle = '#427f45';
+  ctx.strokeStyle = '#2c5b37';
+  ctx.lineWidth = 3.5;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-18, 0);
+  ctx.quadraticCurveTo(-10, -13, 8, -9);
+  ctx.quadraticCurveTo(20, -7, 30, -1);
+  ctx.quadraticCurveTo(35, 4, 24, 6);
+  ctx.lineTo(-14, 6);
+  ctx.quadraticCurveTo(-22, 4, -18, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(15, -7);
+  ctx.lineTo(19, 1);
+  ctx.moveTo(24, -4);
+  ctx.lineTo(27, 3);
+  ctx.strokeStyle = 'rgba(35, 80, 45, .55)';
+  ctx.lineWidth = 2.2;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawArm(side, air) {
+  const hx = side * (30 + 12 * air);
+  const hy = -25 - 14 * air;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(side * 55, -56);
+  ctx.quadraticCurveTo(side * (54 + 8 * air), -38 - 6 * air, hx + side * 7, hy + 2);
+  ctx.strokeStyle = '#2c5b37';
+  ctx.lineWidth = 14;
+  ctx.stroke();
+  ctx.strokeStyle = '#6ca74b';
+  ctx.lineWidth = 8.5;
+  ctx.stroke();
+  ctx.fillStyle = '#7cb450';
+  ctx.strokeStyle = '#2c5b37';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.ellipse(hx, hy, 10, 8, side * .2, 0, TAU);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(hx + side * 3, hy + 3);
+  ctx.lineTo(hx + side * 9, hy + 5.5);
+  ctx.moveTo(hx + side * 1, hy - 2);
+  ctx.lineTo(hx + side * 8, hy - 1);
+  ctx.strokeStyle = 'rgba(35, 80, 45, .5)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+function drawEye(side) {
+  const ex = side * 33, ey = -137;
+  const sg = ctx.createLinearGradient(0, ey - 28, 0, ey + 26);
+  sg.addColorStop(0, '#b9db70');
+  sg.addColorStop(1, '#74ad4d');
+  ctx.fillStyle = sg;
+  ctx.strokeStyle = '#2c5b37';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(ex, ey, 27, 0, TAU);
+  ctx.fill();
+  ctx.stroke();
+
+  const open = 1 - toad.blink * .93;
+  if (open > .12) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(ex, ey, 19.5, 19.5 * open, 0, 0, TAU);
+    ctx.clip();
+    const eg = ctx.createRadialGradient(ex - 5, ey - 8, 2, ex, ey, 22);
+    eg.addColorStop(0, '#fffbe2');
+    eg.addColorStop(.55, '#fbe6a3');
+    eg.addColorStop(1, '#e9b84f');
+    ctx.fillStyle = eg;
+    ctx.fillRect(ex - 22, ey - 22, 44, 44);
+    ctx.strokeStyle = 'rgba(186, 120, 40, .45)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(ex + toad.gazeX * 2.5, ey + toad.gazeY * 2.5, 15.5, 0, TAU);
+    ctx.stroke();
+    const px = ex + toad.gazeX * 6.2;
+    const py = ey + toad.gazeY * 5.2 + .8;
+    ctx.fillStyle = '#25332c';
+    ctx.beginPath();
+    ctx.ellipse(px, py, 9.5, 6.2, 0, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, .95)';
+    ctx.beginPath();
+    ctx.arc(px - 5.5, py - 4.5, 3.7, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, .65)';
+    ctx.beginPath();
+    ctx.arc(px + 5.5, py + 3, 1.8, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+  }
+  if (toad.blink > .15) {
+    ctx.strokeStyle = '#2c5b37';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    const lidY = ey + 3;
+    ctx.beginPath();
+    ctx.moveTo(ex - 17, lidY);
+    ctx.quadraticCurveTo(ex, lidY + 5 * toad.blink, ex + 17, lidY);
+    ctx.stroke();
+  }
+}
+
+function drawCheek(side, puff) {
+  const cx = side * (56 + 9 * puff);
+  const cy = -74 - 3.5 * puff;
+  const r = 26 + 15 * puff;
+
+  const halo = ctx.createRadialGradient(cx, cy, r * .75, cx, cy, r * 1.45);
+  halo.addColorStop(0, 'rgba(255, 170, 150, .22)');
+  halo.addColorStop(1, 'rgba(255, 170, 150, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 1.45, 0, TAU);
+  ctx.fill();
+
+  const g = ctx.createRadialGradient(cx - r * .32, cy - r * .38, r * .08, cx, cy, r * 1.02);
+  g.addColorStop(0, '#fff0d8');
+  g.addColorStop(.35, '#ffc0a5');
+  g.addColorStop(.75, '#f79284');
+  g.addColorStop(1, '#e06e70');
+  ctx.fillStyle = g;
+  ctx.strokeStyle = '#b45058';
+  ctx.lineWidth = 3.6;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, r * (1 + .06 * puff), r * (1.02 - .03 * puff), side * .12, 0, TAU);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, .58)';
+  ctx.beginPath();
+  ctx.ellipse(cx - r * .32, cy - r * .4, r * .26, r * .15, -.55, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 255, 255, .26)';
+  ctx.beginPath();
+  ctx.ellipse(cx - r * .12, cy - r * .58, r * .1, r * .07, -.55, 0, TAU);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(190, 74, 80, .28)';
+  ctx.beginPath();
+  ctx.arc(cx + side * r * .34, cy + r * .18, r * .06, 0, TAU);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx + side * r * .48, cy - r * .05, r * .045, 0, TAU);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(255, 225, 205, .35)';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * .82, .35, 1.05);
+  ctx.stroke();
+}
+
+function drawToadBody(t, air) {
+  const puffL = clamp(toad.puffL, 0, 1.12);
+  const puffR = clamp(toad.puffR, 0, 1.12);
+
+  drawHaunch(-1, air);
+  drawHaunch(1, air);
+  drawFoot(-1, air);
+  drawFoot(1, air);
+
+  bodyPath();
+  const bg = ctx.createLinearGradient(-40, -150, 24, 0);
+  bg.addColorStop(0, '#b7d96b');
+  bg.addColorStop(.35, '#86b84f');
+  bg.addColorStop(.72, '#5a9846');
+  bg.addColorStop(1, '#3c7c46');
+  ctx.fillStyle = bg;
+  ctx.fill();
+
+  ctx.save();
+  bodyPath();
+  ctx.clip();
+  const spots = [
+    [-38, -120, 15, 8, -.5], [28, -126, 11, 7, .3], [52, -108, 9, 12, .5],
+    [-60, -104, 8, 11, -.2], [-18, -131, 7, 4, .1], [64, -84, 7, 10, .35],
+  ];
+  ctx.fillStyle = 'rgba(48, 98, 48, .26)';
+  for (const [x, y, rx, ry, rot] of spots) {
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, rot, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = 'rgba(215, 236, 154, .32)';
+  for (const [x, y, r] of [[-24, -116, 3], [42, -123, 2.4], [62, -96, 2.2], [-64, -86, 2.4], [-4, -126, 2]]) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    ctx.fill();
+  }
+  const belly = ctx.createLinearGradient(0, -82, 0, -6);
+  belly.addColorStop(0, '#fff7dc');
+  belly.addColorStop(.55, '#f3e6b9');
+  belly.addColorStop(1, '#dcc98e');
+  ctx.fillStyle = belly;
+  ctx.beginPath();
+  ctx.ellipse(4, -44, 45, 36, 0, 0, TAU);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(160, 140, 92, .35)';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  ctx.restore();
+
+  bodyPath();
+  ctx.strokeStyle = '#2c5b37';
+  ctx.lineWidth = 4.2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  drawArm(-1, air);
+  drawArm(1, air);
+
+  const avgPuff = (puffL + puffR) / 2;
+  ctx.fillStyle = 'rgba(38, 82, 48, .7)';
+  ctx.beginPath();
+  ctx.arc(-9, -111, 2.3, 0, TAU);
+  ctx.arc(9, -111, 2.3, 0, TAU);
+  ctx.fill();
+
+  const smileHalf = 38 - 9 * avgPuff;
+  ctx.strokeStyle = '#2c5b37';
+  ctx.lineWidth = 4.2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-smileHalf, -95);
+  ctx.quadraticCurveTo(0, -80 + 5 * avgPuff, smileHalf, -95);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(44, 91, 55, .55)';
+  ctx.beginPath();
+  ctx.arc(-smileHalf, -95, 2.4, 0, TAU);
+  ctx.arc(smileHalf, -95, 2.4, 0, TAU);
+  ctx.fill();
+
+  drawEye(-1);
+  drawEye(1);
+  drawCheek(-1, puffL);
+  drawCheek(1, puffR);
+}
+
+function drawToad(t) {
+  const gy = groundYAt(toad.worldX);
+  const sx = toad.worldX - world.camX;
+  const sy = gy - toad.jumpY;
+  const sq = clamp(toad.squash, -.2, .32);
+  const hopP = toad.hop ? clamp(toad.hop.elapsed / toad.hop.duration, 0, 1) : 0;
+  const tilt = toad.hop ? toad.facing * .085 * Math.cos(Math.PI * hopP) : 0;
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(tilt);
+  ctx.scale(toad.facing * toadScale * (1 + sq * .62), toadScale * (1 - sq * .9));
+  drawToadBody(t, clamp(toad.airBlend, 0, 1));
+  ctx.restore();
+}
+
+function drawBladeCluster(x, baseY, h, seed, t, g) {
+  for (let j = 0; j < 5; j++) {
+    const r = hash(seed * 3.1 + j * 1.7 + .4);
+    const bx = x + (j - 2) * 6 + (r - .5) * 6;
+    const bh = h * (.55 + r * .55);
+    const lean = ((j - 2) * 8 + Math.sin(t * 1.05 + seed * .8 + j * .9) * 9) * (.8 + r * .35);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(bx - 5 - r * 2, baseY);
+    ctx.quadraticCurveTo(bx - 3 + lean * .35, baseY - bh * .55, bx + lean, baseY - bh);
+    ctx.quadraticCurveTo(bx + 4 + lean * .45, baseY - bh * .5, bx + 6 + r * 2, baseY);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function drawForeground(t) {
+  const base = H + 14;
+  const sc = clamp(H / 900, .7, 1.25);
+  const tile = 640;
+  for (let i = 0; i < 9; i++) {
+    const off = i * (tile / 9) + hash(i * 3.7 + 2) * 34;
+    for (let k = -1; k <= 1; k++) {
+      const x = mod(off - world.camX * 1.28, tile) + k * tile - 40;
+      if (x < -90 || x > W + 90) continue;
+      const edge = x > W * .25 && x < W * .75 ? .84 : 1.04;
+      const h = (62 + hash(i * 5.1) * 72) * sc * edge;
+      const g = ctx.createLinearGradient(0, base, 0, base - h);
+      g.addColorStop(0, '#1b4a35');
+      g.addColorStop(.65, '#286344');
+      g.addColorStop(1, '#3a7c4f');
+      drawBladeCluster(x, base, h, i, t, g);
+    }
+  }
+}
+
+function drawAtmosphere() {
+  const sunX = W * .76, sunY = H * .19;
+  const beam = ctx.createLinearGradient(sunX, sunY, W * .18, H * .9);
+  beam.addColorStop(0, 'rgba(255, 244, 196, .18)');
+  beam.addColorStop(.45, 'rgba(255, 240, 190, .04)');
+  beam.addColorStop(1, 'rgba(255, 240, 190, 0)');
+  ctx.fillStyle = beam;
+  ctx.fillRect(0, 0, W, H);
+
+  const cx = W * .5, cy = H * .48;
+  const R = Math.hypot(W, H) * .62;
+  const vig = ctx.createRadialGradient(cx, cy, R * .5, cx, cy, R);
+  vig.addColorStop(0, 'rgba(14, 45, 33, 0)');
+  vig.addColorStop(1, 'rgba(14, 45, 33, .22)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function render() {
+  const t = world.time;
+  drawSky();
+  drawClouds(t);
+  drawHills();
+  drawTreeLine();
+  drawBushes();
+  drawGround(t);
+  drawMotes(t, false);
+  drawShadow();
+  drawDust();
+  drawToad(t);
+  drawForeground(t);
+  drawMotes(t, true);
+  drawAtmosphere();
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, .033);
+  last = now;
+  update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+
+canvas.addEventListener('pointerdown', e => {
+  if (e.button !== undefined && e.button !== 0) return;
+  pointer.x = e.clientX;
+  pointer.y = e.clientY;
+  pointer.active = true;
+  pointer.idle = 0;
+  const sx = toad.worldX - world.camX;
+  queueHop('dx', e.clientX - sx);
+});
+
+canvas.addEventListener('pointermove', e => {
+  pointer.x = e.clientX;
+  pointer.y = e.clientY;
+  pointer.active = e.pointerType === 'mouse';
+  pointer.idle = 0;
+});
+
+canvas.addEventListener('pointerleave', () => {
+  pointer.active = false;
+});
+
+window.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  const k = e.code;
+  if (k === 'Space' || k === 'ArrowRight' || k === 'KeyD' || k === 'ArrowUp' || k === 'KeyW' || k === 'Enter') {
+    e.preventDefault();
+    queueHop('dir', 1);
+  } else if (k === 'ArrowLeft' || k === 'KeyA') {
+    e.preventDefault();
+    queueHop('dir', -1);
+  }
+});
+
+window.addEventListener('resize', resize);
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
